@@ -9,7 +9,7 @@ use std::{net::SocketAddr, sync::Arc};
 use axum::{http::Method, response::IntoResponse, routing::post, Json, Router};
 use handlers::*;
 use sqlx::PgPool;
-use dotenv::dotenv;
+use dotenvy::dotenv;
 use tower_governor::{governor::GovernorConfigBuilder, GovernorLayer};
 use utoipa::OpenApi;
 use utoipa_swagger_ui::SwaggerUi;
@@ -59,16 +59,6 @@ async fn main() {
         GovernorConfigBuilder::default()
             .per_second(app_config.rate_limit_per_second)
             .burst_size(app_config.rate_limit_burst_size)
-            .error_handler(|err| {
-                eprintln!("Rate limit error: {}", err);
-                (
-                    axum::http::StatusCode::TOO_MANY_REQUESTS,
-                    Json(models::ErrorResponse {
-                        error: "Rate limit exceeded".to_string(),
-                        success: false,
-                    })
-                ).into_response()
-            })
             .finish()
             .unwrap(),
     );
@@ -116,33 +106,27 @@ async fn main() {
     } else {
         // All other cases, e.g. https://*.example.org, https://example.com
 
-        // Clone the list of allowed origins for use in the async predicate
-        let allowed_origins = app_config.cors_origins.clone();
+        // Compile every allowed origin into an anchored regex once at startup
+        let allowed_origins: Vec<regex::Regex> = app_config
+            .cors_origins
+            .iter()
+            .map(|allowed| {
+                let pattern = regex::escape(allowed).replace(r"\*", "[A-Za-z0-9.-]+");
+                regex::Regex::new(&format!("^{}$", pattern))
+                    .unwrap_or_else(|e| panic!("Invalid CORS origin '{}': {}", allowed, e))
+            })
+            .collect();
 
         CorsLayer::new()
             .allow_methods([Method::GET, Method::POST, Method::PATCH, Method::DELETE])
             .allow_headers([axum::http::header::CONTENT_TYPE])
-            .allow_origin(AllowOrigin::async_predicate(
-            move |origin: HeaderValue, _request_parts| {
-                let allowed_origins = allowed_origins.clone();
-                async move {
-                // If "*" is present, allow all origins
-                if allowed_origins.iter().any(|o| o == "*") {
-                    return true;
-                }
-                // Check for exact match or wildcard match
-                allowed_origins.iter().any(|allowed| {
-                    if allowed.contains('*') {
-                        // Simple wildcard matching: "*.domain.com"
-                        let pattern = allowed.replace('.', r"\.").replace('*', ".*");
-                        let re = regex::Regex::new(&format!("^{}$", pattern)).unwrap();
-                        re.is_match(origin.to_str().unwrap_or(""))
-                    } else {
-                        allowed == origin.to_str().unwrap_or("")
-                    }
-                })
-                }
-            }
+            .allow_origin(AllowOrigin::predicate(
+                move |origin: &HeaderValue, _request_parts| {
+                    origin
+                        .to_str()
+                        .map(|origin| allowed_origins.iter().any(|re| re.is_match(origin)))
+                        .unwrap_or(false)
+                },
             ))
     };
 
@@ -181,9 +165,16 @@ async fn main() {
         )
         .route("/health", axum::routing::get(|| async { "OK" }))
         .with_state(app_state)
-        .layer(GovernorLayer {
-            config: rate_limit_config,
-        })
+        .layer(GovernorLayer::new(rate_limit_config).error_handler(|err| {
+            eprintln!("Rate limit error: {}", err);
+            (
+                axum::http::StatusCode::TOO_MANY_REQUESTS,
+                Json(models::ErrorResponse {
+                    error: "Rate limit exceeded".to_string(),
+                    success: false,
+                })
+            ).into_response()
+        }))
         .layer(cors)
         .merge(SwaggerUi::new("/").url("/api-doc/openapi.json", api));
 
