@@ -1,10 +1,20 @@
-use axum::{extract::{Query, State}, response::{IntoResponse, Response}, Json};
+use axum::{extract::{Query, State}, http::StatusCode, response::{IntoResponse, Response}, Json};
 use chrono::Utc;
 
 use crate::models::{AppState, Key, KeyCreateInput, KeyCreateResponse, KeyGetInput, KeyGetResponse, KeyUpdateInput, KeyUpdateResponse, KeyDeleteInput, KeyDeleteResponse, ErrorResponse};
 
 fn get_name_or_generate(input: &Option<String>) -> String {
     input.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
+}
+
+// Log the real database error server-side, but never expose its details to clients.
+fn internal_error(e: sqlx::Error) -> Response {
+    eprintln!("Database error: {}", e);
+    error_response(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error".to_string())
+}
+
+fn error_response(status: StatusCode, error: String) -> Response {
+    (status, Json(ErrorResponse { error, success: false })).into_response()
 }
 
 // Handler to create a new key
@@ -16,6 +26,7 @@ fn get_name_or_generate(input: &Option<String>) -> String {
     responses(
         (status = OK, body = KeyCreateResponse),
         (status = BAD_REQUEST, body = ErrorResponse),
+        (status = CONFLICT, body = ErrorResponse),
         (status = INTERNAL_SERVER_ERROR, body = ErrorResponse)
     )
 )]
@@ -80,13 +91,11 @@ pub async fn new_key_handler(
     .fetch_one(pool)
     .await
     .map_err(|e| {
-        (
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ErrorResponse {
-                error: e.to_string(),
-                success: false,
-            })
-        ).into_response()
+        if e.as_database_error().is_some_and(|d| d.is_unique_violation()) {
+            error_response(StatusCode::CONFLICT, "A key with this name already exists".to_string())
+        } else {
+            internal_error(e)
+        }
     })?;
 
     Ok(Json(KeyCreateResponse {
@@ -115,51 +124,27 @@ pub async fn get_key_handler(
 ) -> Result<Json<KeyGetResponse>, Response> {
     let pool = &app_state.pool;
 
-    let row = sqlx::query_as::<_, Key>(
+    // Fetch the value and refresh last_accessed in a single atomic statement.
+    let value = sqlx::query_scalar::<_, Option<String>>(
         r#"
-        SELECT name, roname, value, last_accessed FROM keys WHERE name = $1 OR roname = $1
-        "#)
-    .bind(&input.name)
-    .fetch_one(pool)
-    .await
-    .map_err(|e| {
-        (
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ErrorResponse {
-                error: e.to_string(),
-                success: false,
-            })
-        ).into_response()
-    })?;
-
-    // Update last_accessed timestamp
-    sqlx::query(
-        r#"
-        UPDATE keys SET last_accessed = $1 WHERE name = $2 OR roname = $2
+        UPDATE keys SET last_accessed = $1 WHERE name = $2 OR roname = $2 RETURNING value
         "#)
     .bind(Utc::now())
     .bind(&input.name)
-    .execute(pool)
+    .fetch_optional(pool)
     .await
-    .map_err(|e| {
-        (
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ErrorResponse {
-                error: e.to_string(),
-                success: false,
-            })
-        ).into_response()
-    })?;
+    .map_err(internal_error)?
+    .ok_or_else(|| error_response(StatusCode::NOT_FOUND, "Key not found".to_string()))?;
 
     Ok(Json(KeyGetResponse {
-        value: row.value,
+        value: value.unwrap_or_default(),
         success: true,
     }))
 }
 
 // Handler to update a key's value by name. Accepts JSON input with 'name' and 'value'.
 #[utoipa::path(
-    put,
+    patch,
     path = "/key",
     request_body = KeyUpdateInput,
     responses(
@@ -195,15 +180,7 @@ pub async fn update_key_handler(
     .bind(&input.name)
     .execute(pool)
     .await
-    .map_err(|e| {
-        (
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ErrorResponse {
-                error: e.to_string(),
-                success: false,
-            })
-        ).into_response()
-    })?;
+    .map_err(internal_error)?;
 
     // Check if the update was successful
     if result.rows_affected() == 0 {
@@ -247,15 +224,7 @@ pub async fn delete_key_handler(
     .bind(&input.name)
     .execute(pool)
     .await
-    .map_err(|e| {
-        (
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ErrorResponse {
-                error: e.to_string(),
-                success: false,
-            })
-        ).into_response()
-    })?;
+    .map_err(internal_error)?;
 
     // Check if any rows were affected
     if row.rows_affected() == 0 {
