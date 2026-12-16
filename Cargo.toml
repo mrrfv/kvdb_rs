@@ -4,18 +4,16 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-axum = { version = "0.8.4", features = ["http2", "macros"] }
-axum-limit = "0.1.0-alpha.2"
-chrono = { version = "0.4.41", features = ["serde"] }
-dotenv = "0.15.0"
-regex = "1.11.1"
-serde = { version = "1.0.219", features = ["derive"] }
-serde_json = "1.0.140"
-sqlx = { version = "0.8.6", features = ["chrono", "postgres", "runtime-tokio"] }
-tokio = { version = "1.45.1", features = ["rt-multi-thread"] }
-tower-http = { version = "0.6.6", features = ["cors"] }
-tower_governor = "0.7.0"
-utoipa = { version = "5.4.0", features = ["axum_extras", "openapi_extensions"] }
-utoipa-axum = "0.2.0"
-utoipa-swagger-ui = { version = "9.0.2", features = ["axum"] }
-uuid = { version = "1.17.0", features = ["v4"] }
+axum = { version = "0.8.9", features = ["http2", "macros"] }
+chrono = { version = "0.4.46", features = ["serde"] }
+dotenvy = "0.15.7"
+regex = "1.13.2"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sqlx = { version = "0.9.1", features = ["chrono", "postgres", "runtime-tokio"] }
+tokio = { version = "1.54.2", features = ["rt-multi-thread"] }
+tower-http = { version = "0.7.1", features = ["cors"] }
+tower_governor = "0.8.0"
+utoipa = { version = "6.0.0", features = ["axum_extras", "openapi_extensions"] }
+utoipa-swagger-ui = { version = "10.0.2", features = ["axum"] }
+uuid = { version = "1.29.3", features = ["v4"] }
