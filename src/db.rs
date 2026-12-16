@@ -10,7 +10,8 @@ pub async fn create_pool(database_url: &str) -> PgPool {
 }
 
 pub async fn delete_unused_keys(pool: &PgPool, after: &String) {
-    let result = sqlx::query(&format!("DELETE FROM keys WHERE last_accessed < CURRENT_TIMESTAMP - INTERVAL '{}'", after).to_string())
+    let result = sqlx::query("DELETE FROM keys WHERE last_accessed < CURRENT_TIMESTAMP - $1::text::interval")
+        .bind(after)
         .execute(pool)
         .await;
 
